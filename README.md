@@ -13,7 +13,9 @@ If there is nothing new, the reader just goes to sleep.
 
 ## Install
 
-**From Plugin Hub's web page**
+**From Plugin Hub:** look for Paper Sync in Community Plugins, on the reader or in its web page.
+
+**From this repository, with Plugin Hub's web page**
 
 1. On the reader, turn on Settings > Connectivity > Plugins, and install Plugin Hub from Home > Plugins.
 2. Open File Transfer on the reader, then open the address it shows in a browser and go to Plugins.
