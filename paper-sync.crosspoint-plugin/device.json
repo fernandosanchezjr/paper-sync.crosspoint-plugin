@@ -1,0 +1,26 @@
+{
+  "title": "Paper Sync",
+  "description": "Fetches each new CrossPaper by itself when the reader goes to sleep.",
+  "version": "1.2.0",
+  "config": { "file": "config.json" },
+  "token": { "file": "name.json", "path": "name" },
+  "auth": {
+    "type": "password",
+    "request": {
+      "url": "{cfg.base}/paper/name?id={event.id}",
+      "method": "GET",
+      "headers": { "Authorization": "Basic {cfg.auth}" }
+    },
+    "token_path": "name"
+  },
+  "events": {
+    "sleep.enter": {
+      "download": {
+        "url": "{cfg.base}/paper/next.epub?id={event.id}",
+        "headers": { "Authorization": "Basic {cfg.auth}", "X-Paper-Name": "name={token}" },
+        "dest": "/CrossPaper/{token}.epub"
+      },
+      "toast": "New CrossPaper saved"
+    }
+  }
+}

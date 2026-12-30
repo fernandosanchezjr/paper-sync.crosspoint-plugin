@@ -1,0 +1,83 @@
+# Paper Sync
+
+A plugin for e-readers running [CrossPoint](https://github.com/crosspoint-reader/crosspoint-reader) or CrossPlay. Each time the reader goes to sleep, it asks your server for a new CrossPaper, the daily paper made by [CrossPoint Sync](https://github.com/crosspoint-reader/crosspoint-sync). If there is one, it is saved in `/CrossPaper` with a readable name:
+
+```
+CrossPaper Dec 30 2026 1002.epub
+CrossPaper Dec 30 2026 2035.epub
+```
+
+If there is nothing new, the reader just goes to sleep.
+
+**You need your own CrossPoint Sync server** and the small service in [`service/`](service) running next to it. Plugins can't read a feed or compare dates, so the service decides whether there is something new.
+
+## Install
+
+**From Plugin Hub's web page**
+
+1. On the reader, turn on Settings > Connectivity > Plugins, and install Plugin Hub from Home > Plugins.
+2. Open File Transfer on the reader, then open the address it shows in a browser and go to Plugins.
+3. On the Plugin Hub card, open **Custom catalogs** and add:
+
+   ```
+   https://raw.githubusercontent.com/fernandosanchezjr/paper-sync.crosspoint-plugin/main/catalog.json
+   ```
+
+4. Install Paper Sync from that catalog. Updates show up in the same place.
+
+**By hand**
+
+[Download this repository](https://github.com/fernandosanchezjr/paper-sync.crosspoint-plugin/archive/refs/heads/main.zip) and copy the *contents* of `paper-sync.crosspoint-plugin/` to `/plugins/paper-sync/` on the SD card. Then restart the reader.
+
+## Run the service
+
+`service/app.py` is one Python file with no dependencies. With Docker Compose, next to CrossPoint Sync:
+
+```yaml
+  paper-sync:
+    image: python:3.12-alpine
+    restart: unless-stopped
+    command: ["python", "-I", "/app/app.py"]
+    environment:
+      TZ: America/New_York                    # used in the file names
+      SYNC_URL: http://crosspoint-sync:8080   # add your BASE_PATH if you set one
+    volumes:
+      - ./paper-sync/service:/app:ro
+      - ./paper-sync/state:/state             # must be writable by the user below
+    user: "1000:1000"
+    read_only: true
+```
+
+It listens on port 8000. Make `/paper/*` reach it on the same host as your OPDS address. With Caddy:
+
+```
+handle /paper/* {
+    reverse_proxy paper-sync:8000
+}
+```
+
+Then enter your full OPDS address (for example `https://your-server/opds`) and sync login on the plugin's card, and press Save. The card looks for the service under that address and at each level above it on the same host.
+
+There is one new paper per day. If a feed's address contains `latest=1`, each new article in that feed also makes a new paper.
+
+## Good to know
+
+- Tested on a Seeed reTerminal Sticky with CrossPlay. Plain CrossPoint has the same plugin events, but this hasn't been tested there.
+- The reader joins the last Wi-Fi network it used, and needs at least 20% battery.
+- One server state means one reader: with two, each paper goes to whichever asks first.
+- Plugins can download at most 1 MB at sleep. The service compresses papers that are over it.
+- The login is stored in plain text on the SD card. Use HTTPS outside your home network.
+
+## Test
+
+```
+python3 -I tests/test_service.py
+```
+
+## Releasing a new version
+
+Change the version in `manifest.json`, `device.json` and `catalog.json` (also in its `base` address), commit, and push a matching tag such as `v1.2.3`. The catalog installs from the tag, so it must exist.
+
+## License
+
+[MIT](LICENSE)
