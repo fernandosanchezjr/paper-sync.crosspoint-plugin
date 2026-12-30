@@ -3,7 +3,7 @@
   "title": "Paper Sync",
   "description": "Fetches each new CrossPaper by itself when the reader goes to sleep. Needs a small service next to your CrossPoint Sync server.",
   "author": "fernandosanchezjr",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "mount": "settings",
   "compatibility": {
     "firmware_family": [

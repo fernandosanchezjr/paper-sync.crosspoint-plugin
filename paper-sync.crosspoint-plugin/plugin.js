@@ -11,10 +11,36 @@ CrossPoint.registerPlugin(async (container, api) => {
     '<div class="setting-row"><span class="setting-name">Sync password</span>' +
     '<span class="setting-control"><input type="password" data-id="pass" autocomplete="current-password"></span></div>' +
     '<div class="setting-row"><button type="button" class="btn-small btn-add" data-id="save">Save</button></div>' +
-    '<p style="color:#666">The full OPDS address of your CrossPoint Sync server, with the same login as KOReader Sync. The login is stored in plain text on the SD card.</p>';
+    '<p style="color:#666">The full OPDS address of your CrossPoint Sync server, with the same login as KOReader Sync. Use a password you don\'t use anywhere else: a hash of it is stored on the SD card, and that hash can open your sync account.</p>';
   const el = (id) => container.querySelector('[data-id="' + id + '"]');
   const status = (text) => { el('status').textContent = text; };
-  const b64 = (text) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+  const utf8 = (text) => new TextEncoder().encode(text);
+  const b64 = (text) => btoa(String.fromCharCode(...utf8(text)));
+
+  // CrossPoint Sync takes MD5(password) in place of the password, so the real one never reaches the SD card.
+  // Browsers have no MD5 of their own.
+  function md5(text) {
+    const data = utf8(text);
+    const words = new Uint32Array((((data.length + 8) >> 6) + 1) * 16);
+    data.forEach((byte, i) => { words[i >> 2] |= byte << (8 * (i % 4)); });
+    words[data.length >> 2] |= 0x80 << (8 * (data.length % 4));
+    words[words.length - 2] = data.length * 8;
+    const shifts = [[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]];
+    const sum = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
+    for (let block = 0; block < words.length; block += 16) {
+      let [a, b, c, d] = sum;
+      for (let i = 0; i < 64; i++) {
+        const round = i >> 4;
+        const mix = [(b & c) | (~b & d), (d & b) | (~d & c), b ^ c ^ d, c ^ (b | ~d)][round];
+        const at = [i, 5 * i + 1, 3 * i + 5, 7 * i][round] % 16;
+        const x = (a + mix + Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32) + words[block + at]) | 0;
+        const s = shifts[round][i % 4];
+        [a, d, c, b] = [d, c, b, (b + ((x << s) | (x >>> (32 - s)))) | 0];
+      }
+      [a, b, c, d].forEach((v, i) => { sum[i] = (sum[i] + v) | 0; });
+    }
+    return sum.map((v) => [0, 8, 16, 24].map((s) => ((v >>> s) & 255).toString(16).padStart(2, '0')).join('')).join('');
+  }
 
   // The paper-sync service can sit under the OPDS address or at any level above it, depending on how the
   // server is set up. Try each, on that host only, and keep the one that answers.
@@ -42,7 +68,7 @@ CrossPoint.registerPlugin(async (container, api) => {
       status('Fill in the OPDS address, username and password.');
       return;
     }
-    const auth = b64(user + ':' + pass);
+    const auth = b64(user + ':' + md5(pass));
     el('save').disabled = true;
     status('Checking the login…');
     try {

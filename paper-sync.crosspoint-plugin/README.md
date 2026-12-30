@@ -18,4 +18,4 @@ Your own CrossPoint Sync server with the paper-sync service next to it (see gith
 - It uses the last Wi-Fi network the reader joined, and the server must be reachable from there.
 - It needs at least 20% battery.
 - Each edition is a new file named after when it was fetched, like "CrossPaper Dec 30 2026 1002". Delete the old ones when you are done with them.
-- The password is stored in plain text on the SD card.
+- Use a sync password you don't use anywhere else. An MD5 hash of it is stored on the SD card, and that hash can open your sync account.
