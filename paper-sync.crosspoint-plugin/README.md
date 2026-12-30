@@ -11,7 +11,7 @@ Your own CrossPoint Sync server with the paper-sync service next to it (see gith
 1. Turn on Settings > Connectivity > Plugins.
 2. Open File Transfer and join your Wi-Fi.
 3. In a browser, open the address the reader shows, then Plugins.
-4. On the Paper Sync card, enter the full OPDS address of your CrossPoint Sync server (for example https://your-server/opds) and your sync username and password. Press Save.
+4. On the Paper Sync card, enter the full OPDS address of your CrossPoint Sync server (for example https://your-server/opds) and your sync username and password. If the reader already has that server under OPDS, the address and username are filled in. Press Save.
 
 ## Good to know
 

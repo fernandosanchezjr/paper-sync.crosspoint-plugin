@@ -87,6 +87,20 @@ CrossPoint.registerPlugin(async (container, api) => {
     }
   };
 
+  // The reader's own OPDS servers, without passwords: the firmware doesn't give those to plugins.
+  async function readerServer() {
+    try {
+      const list = await (await fetch('/api/opds')).json();
+      // With several, only a name or address that mentions CrossPoint or CrossPaper is a safe guess.
+      const found = list.length === 1 ? list[0] : list.find((s) => /cross(point|paper)/i.test(s.name + ' ' + s.url));
+      if (!found || !found.url) return null;
+      const url = found.url.includes('://') ? found.url : 'http://' + found.url; // as the firmware reads it
+      return { opds: url.replace(/\/+$/, '').replace(/\/crosspaper$/, ''), user: found.username || '' };
+    } catch (e) {
+      return null;
+    }
+  }
+
   let saved = null;
   try {
     const r = await fetch('/download?path=' + encodeURIComponent(CONFIG));
@@ -97,6 +111,11 @@ CrossPoint.registerPlugin(async (container, api) => {
     el('user').value = saved.user;
     status('Set up. To change it, enter the password again.');
   } else {
-    status('Not set up yet.');
+    const server = await readerServer();
+    if (server) {
+      el('opds').value = server.opds;
+      el('user').value = server.user;
+    }
+    status(server ? 'Not set up yet. Check the address, then enter the password.' : 'Not set up yet.');
   }
 });

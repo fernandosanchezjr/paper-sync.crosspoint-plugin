@@ -56,7 +56,7 @@ handle /paper/* {
 }
 ```
 
-Then enter your full OPDS address (for example `https://your-server/opds`) and sync login on the plugin's card, and press Save. The card looks for the service under that address and at each level above it on the same host.
+Then enter your full OPDS address (for example `https://your-server/opds`) and sync login on the plugin's card, and press Save. If the reader already has that server under OPDS, the card fills in the address and username. The card looks for the service under that address and at each level above it on the same host.
 
 There is one new paper per day. If a feed's address contains `latest=1`, each new article in that feed also makes a new paper.
 
