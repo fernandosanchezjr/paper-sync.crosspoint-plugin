@@ -167,7 +167,8 @@ def load_state():
     except ValueError:
         log("state file is unreadable; starting over (current papers are sent again)")
         return {"accounts": {}}
-    # Before accounts were kept apart, the file was one record. It goes to the first account that asks.
+    # Before accounts were kept apart, the file was one record. It goes to the first account that asks,
+    # as its reader without an id: only plugins older than 1.3.0 can have made it.
     return state if "accounts" in state else {"accounts": {}, "before": state}
 
 
@@ -175,17 +176,18 @@ def record(user, reader):
     """What is remembered about this reader. Only call it once crosspoint-sync has accepted the login."""
     with guard:
         state = load_state()
-    if not state["accounts"] and "before" in state:
-        return state["before"]
+    if not state["accounts"] and not reader:
+        return state.get("before", {})
     return state["accounts"].get(user, {}).get(reader, {})
 
 
 def remember(user, reader, **changes):
     with guard:
         state = load_state()
-        before = state.pop("before", {})
         readers = state["accounts"].setdefault(user, {})
-        readers[reader] = {**readers.get(reader, before), **changes}
+        if "before" in state:
+            readers[""] = state.pop("before")
+        readers[reader] = {**readers.get(reader, {}), **changes}
         with open(STATE_FILE + ".tmp", "w") as f:
             json.dump(state, f)
         os.replace(STATE_FILE + ".tmp", STATE_FILE)
@@ -219,7 +221,9 @@ def next_paper(auth, reader, event_id, has_name):
         key, title = newest(auth)
         last = record(user, reader)
         retry = last.get("id") == event_id
+        who = f"{user}/{reader or 'no reader id'}"
         if not key or (key == last.get("key") and not retry):
+            log(f"{who}: nothing new")
             return None
         if has_name is not None and has_name != file_name(user, reader, event_id):
             raise NeedsName
@@ -229,7 +233,7 @@ def next_paper(auth, reader, event_id, has_name):
         epub = fit(epub)
         key, title = newest(auth)          # building the paper may have pulled in a newer briefing
         remember(user, reader, id=event_id, key=key, title=title, sent=int(time.time()))
-        log(f"{user}{reader and '/' + reader}: {'resending' if retry else 'sending'} {len(epub)} bytes: {title}")
+        log(f"{who}: {'resending' if retry else 'sending'} {len(epub)} bytes: {title}")
         return epub
 
 
@@ -277,7 +281,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if url.path == "/paper/check":
                 key, title = newest(auth)
-                sent = record(credentials(auth)[0], reader)
+                user = credentials(auth)[0]
+                sent = record(user, reader)
+                log(f"{user}/{reader or 'no reader id'}: settings checked")
                 body = {"ok": True, "newest": title, "waiting": bool(key) and key != sent.get("key"),
                         "last_sent": sent.get("sent")}
                 return self.reply(200, json.dumps(body).encode(), "application/json")

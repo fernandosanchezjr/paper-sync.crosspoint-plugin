@@ -90,6 +90,8 @@ json.dump({"id": "old-1", "key": edition["ann"], "title": "t", "sent": 5}, open(
 ok("wrong password claims nothing", get("/paper/next.epub?id=x-0", "bob", password="no")[0] == 401
    and "accounts" not in json.load(open(state_file)))
 ok("upgrade: the paper she has isn't sent again", sleep("ann", "ann-1") == (404, None))
+ok("upgrade: a reader with an id is a new one and gets it", sleep("ann", "ann-0", "cccc") == (200, "ann"))
+ok("and the old record is kept for the reader without one", sleep("ann", "ann-1")[0] == 404)
 edition["ann"] += 1
 ok("upgrade: the next one is", sleep("ann", "ann-2") == (200, "ann"))
 ok("a second account gets its own paper", sleep("bob", "bob-1") == (200, "bob"))
