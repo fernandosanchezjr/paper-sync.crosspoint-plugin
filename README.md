@@ -41,7 +41,7 @@ If there is nothing new, the reader just goes to sleep.
     restart: unless-stopped
     command: ["python", "-I", "/app/app.py"]
     environment:
-      TZ: America/New_York                    # used in the file names
+      TZ: America/New_York                    # used in the paper names
       SYNC_URL: http://crosspoint-sync:8080   # add your BASE_PATH if you set one
     volumes:
       - ./paper-sync/service:/app:ro
@@ -68,6 +68,7 @@ There is one new paper per day. If a feed's address contains `latest=1`, each ne
 - The reader joins the last Wi-Fi network it used, and needs at least 20% battery.
 - One server state means one reader: with two, each paper goes to whichever asks first.
 - Plugins can download at most 1 MB at sleep. The service compresses papers that are over it.
+- The service also sets the title inside the paper to that name, because the reader's Library lists titles and every paper of a day would look the same. CrossPoint Sync recognises its papers by exact title and contents, so these papers don't get their CrossPaper cover or highlight sources there, and finished ones may count as books.
 - Use a sync password you don't use anywhere else. An MD5 hash of it is stored on the SD card, and that hash can open your sync account. Anyone with the card can read it, and so can anyone on the same Wi-Fi while File Transfer is open. Versions before 1.2.1 stored the password itself: after updating, enter it again and press Save.
 - Use HTTPS outside your home network.
 

@@ -18,6 +18,10 @@ token it gets in the file name. So the "token" is the name: a request that doesn
 X-Paper-Name gets a 401, the reader fetches /paper/name and asks again. Without that header (plugin 1.1.1 and
 older) the paper is sent straight away.
 
+The name also becomes the title inside the EPUB, because that is what the reader's Library shows; otherwise
+every paper of a day looks the same there. The cost: crosspoint-sync knows its papers by exact title and
+contents, so a titled one gets no CrossPaper cover, highlight sources or "don't count as a book" there.
+
 The login is only kept in memory, to refresh feeds in the background so a sleeping reader isn't kept
 waiting. After a restart, the reader's next request brings it back. Building the paper is left to the
 request on purpose: it fills the day's 40 places, which should happen when a reader takes the paper.
@@ -36,6 +40,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 UPSTREAM = os.environ.get("SYNC_URL", "http://crosspoint-sync:8080").rstrip("/")
@@ -99,7 +104,7 @@ def refresh(auth):
 
 def fit(epub):
     """crosspoint-sync stores EPUBs uncompressed, and full papers come close to the reader's limit. Compress
-    one only when it is over: a changed file no longer matches the hash crosspoint-sync recorded for it."""
+    one only when it is over."""
     if len(epub) <= MAX_EPUB:
         return epub
     out = io.BytesIO()
@@ -113,6 +118,27 @@ def fit(epub):
         log(f"PAPER TOO BIG for the reader even so: its limit is {MAX_EPUB} bytes")
         raise ValueError("paper over 1 MB")
     return small
+
+
+def retitle(epub, title):
+    """The same EPUB with this title. One that isn't laid out as expected is sent as it is."""
+    out = io.BytesIO()
+    changed = 0
+    try:
+        with zipfile.ZipFile(io.BytesIO(epub)) as src, zipfile.ZipFile(out, "w") as dst:
+            for item in src.infolist():    # keeps each entry's order, date and (no) compression
+                data = src.read(item)
+                if item.filename.endswith(".opf"):
+                    data, changed = re.subn(rb"(<dc:title\b[^>]*>)[^<]*(</dc:title>)",
+                                            lambda m: m[1] + escape(title).encode() + m[2], data, count=1)
+                dst.writestr(item, data)
+    except (zipfile.BadZipFile, KeyError) as e:
+        log("could not open the paper to set its title:", e)
+        return epub
+    if not changed:
+        log("no title found in the paper; sent as it is")
+        return epub
+    return out.getvalue()
 
 
 def load_state():
@@ -161,7 +187,10 @@ def next_paper(auth, event_id, has_name):
             return None
         if has_name is not None and has_name != file_name(state, event_id):
             raise NeedsName
-        epub = fit(call(auth, "/opds/crosspaper/today.epub"))
+        epub = call(auth, "/opds/crosspaper/today.epub")
+        if has_name is not None:
+            epub = retitle(epub, has_name)
+        epub = fit(epub)
         key, title = newest(auth)          # building the paper may have pulled in a newer briefing
         save_state({**load_state(), "id": event_id, "key": key, "title": title, "sent": int(time.time())})
         log(f"{'resending' if retry else 'sending'} {len(epub)} bytes: {title}")
