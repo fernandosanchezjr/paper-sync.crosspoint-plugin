@@ -70,6 +70,8 @@ There is one new paper per day. If a feed's address contains `latest=1`, each ne
 
 **Optional: open every paper with the newest post of one feed.** Set `LEAD_FEED` to the address of an RSS feed that carries its full text, such as a news digest you publish yourself. Each paper then starts with that feed's newest post, and a new post makes a new paper the next time a reader sleeps. The service reads the feed itself, so there is no waiting for CrossPoint Sync, but the post isn't in the papers you open there. Don't follow the same feed in CrossPaper too, or the post appears twice. Everyone who shares the service gets the same lead post.
 
+**Optional: fill every new paper with the newest articles.** CrossPoint Sync makes one paper a day with 40 places, oldest articles first. If you get several papers a day (with `LEAD_FEED` or `latest=1`), they repeat the same articles once it is full. With `NEWEST_ARTICLES: "1"`, each new paper has up to 40 of the newest articles, spread across your feeds, and none that the last paper had. To make room, the service removes sent and outdated articles from CrossPaper with CrossPoint Sync's own "remove article". They are gone from there too, so today's paper in CrossPoint Sync shows only the latest set. Pages you saved yourself stay until they have been sent, and papers from earlier days aren't touched. If nothing new has come in, the articles stay as they were.
+
 ## Good to know
 
 - Tested on a Seeed reTerminal Sticky with CrossPlay. Plain CrossPoint has the same plugin events, but this hasn't been tested there.
@@ -106,7 +108,8 @@ At sleep, the firmware makes these requests, with the sync login as HTTP Basic:
 | --- | --- | --- |
 | `SYNC_URL` | `http://crosspoint-sync:8080` | CrossPoint Sync, including its `BASE_PATH` |
 | `LEAD_FEED` | none | An RSS feed whose newest post opens every paper |
-| `STATE_FILE` | `/state/state.json` | What each reader was last sent: `{"accounts": {account: {reader id: record}}}` |
+| `NEWEST_ARTICLES` | off | `1` fills every new paper with the newest articles, and removes older ones from CrossPaper |
+| `STATE_FILE` | `/state/state.json` | What each reader was last sent: `{"accounts": {account: {reader id: record}}}`, and with `NEWEST_ARTICLES` the last paper's articles in `"papers"` |
 | `TZ` | UTC | Used in the paper names |
 
 Keep these true:
@@ -125,6 +128,7 @@ No dependencies, a few seconds each:
 python3 -I tests/test_service.py
 python3 -I tests/test_accounts.py
 python3 -I tests/test_lead.py
+python3 -I tests/test_newest.py
 ```
 
 ## Releasing a new version

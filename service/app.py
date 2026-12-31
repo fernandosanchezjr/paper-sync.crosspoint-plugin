@@ -32,6 +32,12 @@ what makes a new edition. It is read at the moment a reader asks, so it doesn't 
 look at its feeds, and doesn't compete for the paper's 40 places. crosspoint-sync knows nothing about it: don't
 follow the same feed there too, or the post is in the paper twice.
 
+With NEWEST_ARTICLES=1, each new edition is filled with the newest articles. crosspoint-sync has one paper per
+day with 40 places, filled oldest first: once it is full, every later edition that day would repeat it. So before
+an edition, make_room() uses crosspoint-sync's own "remove article" to clear what was already sent and what is
+too old to fit. Pages somebody saved by hand always stay until they have been sent. Papers from earlier days
+are left alone.
+
 Logins are only kept in memory, to refresh feeds in the background so a sleeping reader isn't kept
 waiting. After a restart, the reader's next request brings it back. Building the paper is left to the
 request on purpose: it fills the day's 40 places, which should happen when a reader takes the paper.
@@ -50,6 +56,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from html import escape
 from html.parser import HTMLParser
 from xml.etree import ElementTree
@@ -57,6 +64,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 UPSTREAM = os.environ.get("SYNC_URL", "http://crosspoint-sync:8080").rstrip("/")
 LEAD_FEED = os.environ.get("LEAD_FEED", "")
+NEWEST_ARTICLES = os.environ.get("NEWEST_ARTICLES", "") in ("1", "true", "yes")
+PLACES = 40                    # crosspoint-sync's ISSUE_MAX
 STATE_FILE = os.environ.get("STATE_FILE", "/state/state.json")
 REFRESH_SECONDS = 300          # crosspoint-sync itself refetches a feed at most every 30 minutes
 MAX_EPUB = 1024 * 1024         # CrossPlay's MAX_EVENT_DOWNLOAD
@@ -103,6 +112,53 @@ def call(auth, path, method="GET"):
         if e.code in (401, 403):
             raise Denied
         raise
+
+
+def paper_day(epub):
+    """The day crosspoint-sync files this paper under; its idea of today can differ from ours."""
+    with zipfile.ZipFile(io.BytesIO(epub)) as z:
+        return re.search(r"<dc:date>([\d-]+)</dc:date>", z.read("OEBPS/content.opf").decode())[1]
+
+
+def todays_articles(auth, day):
+    """(in today's paper, waiting for it), newest first. The list ends at 200 articles, of any day."""
+    articles = [a for a in json.loads(call(auth, "/api/v1/newspaper"))["articles"] if isinstance(a["id"], int)]
+    return [a for a in articles if a["issue"] == day], [a for a in articles if a["issue"] is None]
+
+
+def pick(articles):
+    """The ids to keep, at most PLACES: saved pages, then the newest of each feed in turn."""
+    keep = [a["id"] for a in articles if a["section"] == "Saved"]
+    feeds = {}
+    for a in articles:
+        if a["section"] != "Saved":
+            feeds.setdefault(a["section"], []).append(a["id"])
+    while any(feeds.values()):
+        keep += [ids.pop(0) for ids in feeds.values() if ids]
+    return set(keep[:PLACES])
+
+
+def make_room(auth, user, day, arrived):
+    """Clear today's paper for the newest articles that haven't been sent. False when there are none.
+    arrived is False when the last paper never reached the reader: its articles then still count as new."""
+    built = load_paper(user)
+    sent = set(built.get("articles", [])) if arrived and built.get("day") == day else set()
+    keep = None
+    removed = 0
+    while True:                            # each round uncovers older articles, beyond the 200
+        placed, waiting = todays_articles(auth, day)
+        if keep is None:
+            keep = pick([a for a in sorted(placed + waiting, key=lambda a: (a["created_at"], a["id"]), reverse=True)
+                         if a["id"] not in sent])
+            if not keep:
+                return False
+        old = [a["id"] for a in placed + waiting if a["id"] not in keep and (a["section"] != "Saved" or a["id"] in sent)]
+        if not old:
+            log(f"{user}: made room for {len(keep)} new articles, {removed} old ones removed")
+            return True
+        with ThreadPoolExecutor(4) as pool:
+            list(pool.map(lambda i: call(auth, f"/api/v1/newspaper/articles/{i}", "DELETE"), old))
+        removed += len(old)
 
 
 def lead_post():
@@ -304,9 +360,26 @@ def remember(user, reader, **changes):
         if "before" in state:
             readers[""] = state.pop("before")
         readers[reader] = {**readers.get(reader, {}), **changes}
-        with open(STATE_FILE + ".tmp", "w") as f:
-            json.dump(state, f)
-        os.replace(STATE_FILE + ".tmp", STATE_FILE)
+        save_state(state)
+
+
+def load_paper(user):
+    """{"key": edition, "day", "articles": [ids]} of the last paper built for this account with NEWEST_ARTICLES."""
+    with guard:
+        return load_state().get("papers", {}).get(user, {})
+
+
+def remember_paper(user, **paper):
+    with guard:
+        state = load_state()
+        state.setdefault("papers", {})[user] = paper
+        save_state(state)
+
+
+def save_state(state):
+    with open(STATE_FILE + ".tmp", "w") as f:
+        json.dump(state, f)
+    os.replace(STATE_FILE + ".tmp", STATE_FILE)
 
 
 def file_name(user, reader, event_id):
@@ -351,6 +424,12 @@ def next_paper(auth, reader, event_id, has_name):
                 raise
             log(f"{who}: crosspoint-sync has no articles for today's paper yet")
             return None
+        # Only for an edition nobody on this account has had: a resend or a second reader gets the same articles.
+        if NEWEST_ARTICLES and load_paper(user).get("key") != key:
+            day = paper_day(epub)
+            if make_room(auth, user, day, arrived=not retry):
+                epub = call(auth, "/opds/crosspaper/today.epub")
+            remember_paper(user, key=key, day=day, articles=[a["id"] for a in todays_articles(auth, day)[0]])
         if lead:
             try:
                 epub = add_lead(epub, lead)
