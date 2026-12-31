@@ -129,6 +129,10 @@ Change the version in `manifest.json`, `device.json` and `catalog.json` (also in
 
 The service image is separate: every change to `service/` on `main` is tested and published as `latest`.
 
+## Support
+
+If this is useful to you, you can [buy me a coffee](https://buymeacoffee.com/fernandosanchezjr).
+
 ## License
 
 [MIT](LICENSE)
