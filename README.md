@@ -33,22 +33,26 @@ If there is nothing new, the reader just goes to sleep.
 
 ## Run the service
 
-`service/app.py` is one Python file with no dependencies. With Docker Compose, next to CrossPoint Sync:
+Add this to the Docker Compose file that runs CrossPoint Sync, then run `docker compose up -d`:
 
 ```yaml
+services:
   paper-sync:
-    image: python:3.12-alpine
+    image: ghcr.io/fernandosanchezjr/paper-sync:latest
     restart: unless-stopped
-    command: ["python", "-I", "/app/app.py"]
     environment:
       TZ: America/New_York                    # used in the paper names
       SYNC_URL: http://crosspoint-sync:8080   # add your BASE_PATH if you set one
     volumes:
-      - ./paper-sync/service:/app:ro
-      - ./paper-sync/state:/state             # must be writable by the user below
-    user: "1000:1000"
-    read_only: true
+      - paper-sync-state:/state
+
+volumes:
+  paper-sync-state:
 ```
+
+The image is for amd64 and arm64 (a Raspberry Pi with a 64-bit system, for example). To update, run `docker compose pull paper-sync` and `docker compose up -d paper-sync`.
+
+Without Docker, `service/app.py` is one Python file with no dependencies. Set `SYNC_URL`, and `STATE_FILE` to a file it can write.
 
 It listens on port 8000. Make `/paper/*` reach it on the same host as your OPDS address. With Caddy:
 
@@ -81,6 +85,8 @@ python3 -I tests/test_service.py
 ## Releasing a new version
 
 Change the version in `manifest.json`, `device.json` and `catalog.json` (also in its `base` address), commit, and push a matching tag such as `v1.2.3`. The catalog installs from the tag, so it must exist.
+
+The service image is separate: every change to `service/` on `main` is tested and published as `latest`.
 
 ## License
 
