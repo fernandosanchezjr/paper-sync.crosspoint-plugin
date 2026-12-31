@@ -27,6 +27,11 @@ filed under that account and the reader's own id (X-Paper-Reader, made up by the
 saved). So accounts never see each other's papers, and two readers on one account each get every paper.
 Plugins older than 1.3.0 send no reader id; those on one account count as one reader.
 
+With LEAD_FEED (an RSS feed's address), each paper opens with that feed's newest post, and a new post there is
+what makes a new edition. It is read at the moment a reader asks, so it doesn't wait for crosspoint-sync's next
+look at its feeds, and doesn't compete for the paper's 40 places. crosspoint-sync knows nothing about it: don't
+follow the same feed there too, or the post is in the paper twice.
+
 Logins are only kept in memory, to refresh feeds in the background so a sleeping reader isn't kept
 waiting. After a restart, the reader's next request brings it back. Building the paper is left to the
 request on purpose: it fills the day's 40 places, which should happen when a reader takes the paper.
@@ -46,9 +51,12 @@ import urllib.parse
 import urllib.request
 import zipfile
 from html import escape
+from html.parser import HTMLParser
+from xml.etree import ElementTree
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 UPSTREAM = os.environ.get("SYNC_URL", "http://crosspoint-sync:8080").rstrip("/")
+LEAD_FEED = os.environ.get("LEAD_FEED", "")
 STATE_FILE = os.environ.get("STATE_FILE", "/state/state.json")
 REFRESH_SECONDS = 300          # crosspoint-sync itself refetches a feed at most every 30 minutes
 MAX_EPUB = 1024 * 1024         # CrossPlay's MAX_EVENT_DOWNLOAD
@@ -97,9 +105,26 @@ def call(auth, path, method="GET"):
         raise
 
 
-def newest(auth):
+def lead_post():
+    """The newest post in LEAD_FEED, or None when the feed is empty."""
+    with urllib.request.urlopen(LEAD_FEED, timeout=25) as r:
+        channel = ElementTree.fromstring(r.read()).find("channel")
+    item = channel.find("item")
+    if item is None:
+        return None
+    post = {"section": channel.findtext("title") or "", "title": item.findtext("title") or "",
+            "byline": item.findtext("{http://purl.org/dc/elements/1.1/}creator") or "",
+            "html": item.findtext("{http://purl.org/rss/1.0/modules/content/}encoded") or item.findtext("description") or ""}
+    post["key"] = item.findtext("guid") or item.findtext("link") or post["title"]
+    return post
+
+
+def newest(auth, lead=None):
     """(edition key, title) of the newest edition there is; key 0 when there is none yet."""
     paper = json.loads(call(auth, "/api/v1/newspaper"))
+    if LEAD_FEED:
+        lead = lead or lead_post()
+        return (lead["key"], lead["title"]) if lead else (0, "")
     sections = {f["title"] for f in paper["feeds"] if "latest=1" in f["url"]}
     if not sections:
         return int(time.strftime("%Y%m%d")), "Today's CrossPaper"
@@ -128,6 +153,97 @@ def fit(epub):
         log(f"PAPER TOO BIG for the reader even so: its limit is {MAX_EPUB} bytes")
         raise ValueError("paper over 1 MB")
     return small
+
+
+class Xhtml(HTMLParser):
+    """Turns a post's HTML into the strict XHTML an EPUB needs: text and structure only, every tag closed."""
+    KEEP = {"p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "pre", "code", "em", "strong", "b",
+            "i", "u", "s", "sub", "sup", "br", "hr", "a", "table", "thead", "tbody", "tr", "td", "th", "dl", "dt", "dd"}
+    DROP = {"script", "style", "svg", "iframe", "video", "audio", "object", "noscript", "template", "head"}
+
+    def __init__(self, markup):
+        super().__init__(convert_charrefs=True)
+        self.out, self.open, self.dropping = [], [], 0
+        self.feed(markup)
+        self.close()
+        while self.open:
+            self.out.append(f"</{self.open.pop()}>")
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.DROP:
+            self.dropping += 1
+        elif self.dropping or tag not in self.KEEP:
+            return
+        elif tag in ("br", "hr"):
+            self.out.append(f"<{tag}/>")
+        else:
+            href = dict(attrs).get("href") or ""
+            link = f' href="{escape(printable(href))}"' if tag == "a" and re.match(r"https?://", href) else ""
+            self.out.append(f"<{tag}{link}>")
+            self.open.append(tag)
+
+    def handle_startendtag(self, tag, attrs):
+        if tag not in self.DROP:
+            self.handle_starttag(tag, attrs)
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        if tag in self.DROP:
+            self.dropping = max(0, self.dropping - 1)
+        elif not self.dropping and tag in self.open:
+            while True:                    # close whatever was left open inside it
+                last = self.open.pop()
+                self.out.append(f"</{last}>")
+                if last == tag:
+                    break
+
+    def handle_data(self, data):
+        if not self.dropping:
+            self.out.append(escape(printable(data), quote=False))
+
+
+def printable(text):
+    """Without the control characters that XML doesn't allow."""
+    return re.sub(r"[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]", "", text)
+
+
+def add_lead(epub, post):
+    """The same EPUB with this post as its first chapter, in the contents too."""
+    title, section = (escape(printable(post[k])) for k in ("title", "section"))
+    text = "".join(Xhtml(post["html"]).out)
+    minutes = max(1, round(len(re.sub(r"<[^>]+>", " ", text).split()) / 230))
+    about = " · ".join(filter(None, [escape(printable(post["byline"])), f"{minutes} min read"]))
+    short = printable(post["title"])       # the reader shows this next to the progress, like crosspoint-sync's
+    short = escape(short if len(short) <= 32 else short[:31].rstrip() + "…")
+    chapter = ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html>\n<html xmlns="http://www.w3.org/1999/xhtml">'
+               f'<head><meta charset="UTF-8"/><title>{title}</title></head><body><h1>{title}</h1>'
+               f'<p><em>{about}</em></p><hr/>{text}</body></html>')
+    ElementTree.fromstring(chapter)        # never send a chapter the reader can't open
+
+    def once(pattern, new, data):
+        data, n = re.subn(pattern, lambda m: m[0] + new, data, count=1)
+        if not n:
+            raise ValueError(f"no {pattern} in the paper")
+        return data
+
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(epub)) as src, zipfile.ZipFile(out, "w") as dst:
+        for item in src.infolist():
+            data = src.read(item)
+            if item.filename == "OEBPS/content.opf":
+                data = once(r"<manifest>", '<item id="lead" href="lead.xhtml" media-type="application/xhtml+xml"/>', data.decode())
+                data = once(r'<spine[^>]*>(<itemref idref="nav"/>)?', '<itemref idref="lead"/>', data).encode()
+            elif item.filename == "OEBPS/nav.xhtml":
+                data = once(r'<nav epub:type="toc"><ol>', f'<li><span>{section}</span><ol><li><a href="lead.xhtml">{short}</a></li></ol></li>',
+                            data.decode()).encode()
+            elif item.filename == "OEBPS/toc.ncx":
+                data = re.sub(r'playOrder="(\d+)"', lambda m: f'playOrder="{int(m[1]) + 1}"', data.decode())
+                data = once(r"<navMap>", f'<navPoint id="lead" playOrder="1"><navLabel><text>{short}</text></navLabel>'
+                            '<content src="lead.xhtml"/></navPoint>', data).encode()
+            dst.writestr(item, data)
+        extra = zipfile.ZipInfo("OEBPS/lead.xhtml", src.infolist()[0].date_time)
+        dst.writestr(extra, chapter)
+    return out.getvalue()
 
 
 def title_for(name):
@@ -218,7 +334,8 @@ def next_paper(auth, reader, event_id, has_name):
             refresh(auth)                  # first request since a restart: nothing refreshed yet
             with guard:
                 logins[user] = auth
-        key, title = newest(auth)
+        lead = lead_post() if LEAD_FEED else None
+        key, title = newest(auth, lead) if lead or not LEAD_FEED else (0, "")
         last = record(user, reader)
         retry = last.get("id") == event_id
         who = f"{user}/{reader or 'no reader id'}"
@@ -227,11 +344,22 @@ def next_paper(auth, reader, event_id, has_name):
             return None
         if has_name is not None and has_name != file_name(user, reader, event_id):
             raise NeedsName
-        epub = call(auth, "/opds/crosspaper/today.epub")
+        try:
+            epub = call(auth, "/opds/crosspaper/today.epub")
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            log(f"{who}: crosspoint-sync has no articles for today's paper yet")
+            return None
+        if lead:
+            try:
+                epub = add_lead(epub, lead)
+            except (ValueError, KeyError, ElementTree.ParseError) as e:
+                log(f"{who}: LEAD POST LEFT OUT, the paper isn't laid out as expected: {e}")
         if has_name is not None:
             epub = retitle(epub, title_for(has_name))
         epub = fit(epub)
-        key, title = newest(auth)          # building the paper may have pulled in a newer briefing
+        key, title = newest(auth, lead)    # building the paper may have pulled in a newer briefing
         remember(user, reader, id=event_id, key=key, title=title, sent=int(time.time()))
         log(f"{who}: {'resending' if retry else 'sending'} {len(epub)} bytes: {title}")
         return epub

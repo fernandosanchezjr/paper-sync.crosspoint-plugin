@@ -68,6 +68,8 @@ Then enter your full OPDS address (for example `https://your-server/opds`) and s
 
 There is one new paper per day. If a feed's address contains `latest=1`, each new article in that feed also makes a new paper.
 
+**Optional: open every paper with the newest post of one feed.** Set `LEAD_FEED` to the address of an RSS feed that carries its full text, such as a news digest you publish yourself. Each paper then starts with that feed's newest post, and a new post makes a new paper the next time a reader sleeps. The service reads the feed itself, so there is no waiting for CrossPoint Sync, but the post isn't in the papers you open there. Don't follow the same feed in CrossPaper too, or the post appears twice. Everyone who shares the service gets the same lead post.
+
 ## Good to know
 
 - Tested on a Seeed reTerminal Sticky with CrossPlay. Plain CrossPoint has the same plugin events, but this hasn't been tested there.
@@ -90,7 +92,7 @@ For anyone changing the code, people and agents alike. `service/app.py` starts w
 | `service/app.py` | The service. Python standard library only. |
 | `service/Dockerfile`, `.github/workflows/service-image.yml` | The Docker image: tested, then published from `main`. |
 | `catalog.json` | Lets Plugin Hub install from this repository. |
-| `tests/` | Both run the real service against a made-up sync server. |
+| `tests/` | They run the real service against a made-up sync server. |
 
 At sleep, the firmware makes these requests, with the sync login as HTTP Basic:
 
@@ -103,6 +105,7 @@ At sleep, the firmware makes these requests, with the sync login as HTTP Basic:
 | Setting | Default | |
 | --- | --- | --- |
 | `SYNC_URL` | `http://crosspoint-sync:8080` | CrossPoint Sync, including its `BASE_PATH` |
+| `LEAD_FEED` | none | An RSS feed whose newest post opens every paper |
 | `STATE_FILE` | `/state/state.json` | What each reader was last sent: `{"accounts": {account: {reader id: record}}}` |
 | `TZ` | UTC | Used in the paper names |
 
@@ -121,6 +124,7 @@ No dependencies, a few seconds each:
 ```
 python3 -I tests/test_service.py
 python3 -I tests/test_accounts.py
+python3 -I tests/test_lead.py
 ```
 
 ## Releasing a new version
