@@ -18,11 +18,16 @@ token it gets in the file name. So the "token" is the name: a request that doesn
 X-Paper-Name gets a 401, the reader fetches /paper/name and asks again. Without that header (plugin 1.1.1 and
 older) the paper is sent straight away.
 
-The name also becomes the title inside the EPUB, because that is what the reader's Library shows; otherwise
+The name, with the time as 14:59, also becomes the title inside the EPUB, because that is what the reader's Library shows; otherwise
 every paper of a day looks the same there. The cost: crosspoint-sync knows its papers by exact title and
 contents, so a titled one gets no CrossPaper cover, highlight sources or "don't count as a book" there.
 
-The login is only kept in memory, to refresh feeds in the background so a sleeping reader isn't kept
+Who is who: crosspoint-sync checks every login before anything else happens here, and everything remembered is
+filed under that account and the reader's own id (X-Paper-Reader, made up by the plugin when its settings are
+saved). So accounts never see each other's papers, and two readers on one account each get every paper.
+Plugins older than 1.3.0 send no reader id; those on one account count as one reader.
+
+Logins are only kept in memory, to refresh feeds in the background so a sleeping reader isn't kept
 waiting. After a restart, the reader's next request brings it back. Building the paper is left to the
 request on purpose: it fills the day's 40 places, which should happen when a reader takes the paper.
 """
@@ -49,9 +54,9 @@ REFRESH_SECONDS = 300          # crosspoint-sync itself refetches a feed at most
 MAX_EPUB = 1024 * 1024         # CrossPlay's MAX_EVENT_DOWNLOAD
 ID = re.compile(r"^[\w-]{1,64}$")
 
-lock = threading.Lock()        # one request at a time: state is read, then written
-login = {"auth": None}
-wake = threading.Event()
+guard = threading.Lock()       # for the state file and the two dicts below; never held during a request upstream
+logins = {}                    # account -> its last accepted Authorization header
+building = {}                  # account -> lock: one paper at a time per account, so accounts don't wait on each other
 
 
 def log(*a):
@@ -66,14 +71,19 @@ class NeedsName(Exception):
     pass
 
 
-def call(auth, path, method="GET"):
-    """crosspoint-sync's API takes its own headers; its OPDS routes take Basic. Send both."""
+def credentials(auth):
     try:
         user, _, password = base64.b64decode(auth.split(None, 1)[1], validate=True).decode().partition(":")
     except (IndexError, binascii.Error, UnicodeDecodeError):
         raise Denied
     if not user or not password or not (user + password).isprintable():
         raise Denied
+    return user, password
+
+
+def call(auth, path, method="GET"):
+    """crosspoint-sync's API takes its own headers; its OPDS routes take Basic. Send both."""
+    user, password = credentials(auth)
     req = urllib.request.Request(UPSTREAM + path, method=method, headers={
         "Authorization": auth, "x-auth-user": user.encode().decode("latin-1"),
         "x-auth-key": password.encode().decode("latin-1"), "X-Forwarded-Proto": "https"})
@@ -120,6 +130,11 @@ def fit(epub):
     return small
 
 
+def title_for(name):
+    """"... 2026 1459" is titled "... 2026 14:59"; SD cards don't allow a colon in the file name itself."""
+    return re.sub(r"(\d\d)(\d\d)( \(2\))?$", r"\1:\2\3", name)
+
+
 def retitle(epub, title):
     """The same EPUB with this title. One that isn't laid out as expected is sent as it is."""
     out = io.BytesIO()
@@ -142,79 +157,106 @@ def retitle(epub, title):
 
 
 def load_state():
+    """{"accounts": {account: {reader id: record}}}. A record is
+    {"id": last event answered with a paper, "key": its edition, "title", "sent", "offer": {"id", "name"}}."""
     try:
         with open(STATE_FILE) as f:
-            return json.load(f)
+            state = json.load(f)
     except FileNotFoundError:
-        return {}
+        return {"accounts": {}}
     except ValueError:
-        log("state file is unreadable; starting over (the current paper is sent again)")
-        return {}
+        log("state file is unreadable; starting over (current papers are sent again)")
+        return {"accounts": {}}
+    # Before accounts were kept apart, the file was one record. It goes to the first account that asks.
+    return state if "accounts" in state else {"accounts": {}, "before": state}
 
 
-def save_state(state):
-    with open(STATE_FILE + ".tmp", "w") as f:
-        json.dump(state, f)
-    os.replace(STATE_FILE + ".tmp", STATE_FILE)
+def record(user, reader):
+    """What is remembered about this reader. Only call it once crosspoint-sync has accepted the login."""
+    with guard:
+        state = load_state()
+    if not state["accounts"] and "before" in state:
+        return state["before"]
+    return state["accounts"].get(user, {}).get(reader, {})
 
 
-def file_name(state, event_id):
+def remember(user, reader, **changes):
+    with guard:
+        state = load_state()
+        before = state.pop("before", {})
+        readers = state["accounts"].setdefault(user, {})
+        readers[reader] = {**readers.get(reader, before), **changes}
+        with open(STATE_FILE + ".tmp", "w") as f:
+            json.dump(state, f)
+        os.replace(STATE_FILE + ".tmp", STATE_FILE)
+
+
+def file_name(user, reader, event_id):
     """The name for this event's paper; it stays the same when the paper is sent again."""
-    offer = state.get("offer", {})
+    offer = record(user, reader).get("offer", {})
     if offer.get("id") == event_id:
         return offer["name"]
     now = time.localtime()
     name = f"CrossPaper {time.strftime('%b', now)} {now.tm_mday} {now.tm_year} {time.strftime('%H%M', now)}"
     if offer.get("name") == name:          # never reuse a name: the reader would show the old paper's pages
         name += " (2)"
-    save_state({**state, "offer": {"id": event_id, "name": name}})
+    remember(user, reader, offer={"id": event_id, "name": name})
     return name
 
 
-def next_paper(auth, event_id, has_name):
+def next_paper(auth, reader, event_id, has_name):
     """The EPUB to send, or None when the reader already has the newest edition.
     has_name is the file name the reader would use, or None for a plugin that doesn't ask for names."""
-    with lock:
-        newest(auth)                       # a wrong login stops here, before anything is kept
-        if login["auth"] != auth:
+    newest(auth)                           # a wrong login stops here, before anything is read or kept
+    user = credentials(auth)[0]
+    with guard:
+        one_at_a_time = building.setdefault(user, threading.Lock())
+    with one_at_a_time:
+        if logins.get(user) != auth:
             refresh(auth)                  # first request since a restart: nothing refreshed yet
-            login["auth"] = auth
-            wake.set()
+            with guard:
+                logins[user] = auth
         key, title = newest(auth)
-        state = load_state()               # {"id": last event answered with a paper, "key": its edition}
-        retry = state.get("id") == event_id
-        if not key or (key == state.get("key") and not retry):
+        last = record(user, reader)
+        retry = last.get("id") == event_id
+        if not key or (key == last.get("key") and not retry):
             return None
-        if has_name is not None and has_name != file_name(state, event_id):
+        if has_name is not None and has_name != file_name(user, reader, event_id):
             raise NeedsName
         epub = call(auth, "/opds/crosspaper/today.epub")
         if has_name is not None:
-            epub = retitle(epub, has_name)
+            epub = retitle(epub, title_for(has_name))
         epub = fit(epub)
         key, title = newest(auth)          # building the paper may have pulled in a newer briefing
-        save_state({**load_state(), "id": event_id, "key": key, "title": title, "sent": int(time.time())})
-        log(f"{'resending' if retry else 'sending'} {len(epub)} bytes: {title}")
+        remember(user, reader, id=event_id, key=key, title=title, sent=int(time.time()))
+        log(f"{user}{reader and '/' + reader}: {'resending' if retry else 'sending'} {len(epub)} bytes: {title}")
         return epub
+
+
+def refresh_all():
+    with guard:
+        known = list(logins.items())
+    for user, auth in known:
+        try:
+            refresh(auth)
+        except Denied:
+            log(f"{user}: login no longer accepted; waiting for the reader to send a new one")
+            with guard:
+                if logins.get(user) == auth:
+                    del logins[user]
+        except Exception as e:
+            log(f"{user}: background refresh failed:", e)
 
 
 def background():
     while True:
-        wake.wait(REFRESH_SECONDS)
-        wake.clear()
-        auth = login["auth"]
-        if not auth:
-            continue
-        try:
-            refresh(auth)
-        except Denied:
-            log("login no longer accepted; waiting for the reader to send a new one")
-            login["auth"] = None
-        except Exception as e:
-            log("background refresh failed:", e)
+        time.sleep(REFRESH_SECONDS)
+        refresh_all()
 
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 60                           # a stalled connection doesn't hold its thread forever
 
     def reply(self, code, body, ctype="text/plain; charset=utf-8", extra=()):
         self.send_response(code)
@@ -229,10 +271,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.urlsplit(self.path)
         auth = self.headers.get("Authorization", "")
+        # Missing, or still the unfilled "{cfg.reader}" when the settings were saved by an older plugin: "".
+        reader = self.headers.get("X-Paper-Reader", "")
+        reader = reader if ID.match(reader) else ""
         try:
             if url.path == "/paper/check":
                 key, title = newest(auth)
-                sent = load_state()
+                sent = record(credentials(auth)[0], reader)
                 body = {"ok": True, "newest": title, "waiting": bool(key) and key != sent.get("key"),
                         "last_sent": sent.get("sent")}
                 return self.reply(200, json.dumps(body).encode(), "application/json")
@@ -243,12 +288,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400, b"Missing or bad id\n")
             if url.path == "/paper/name":
                 newest(auth)                   # tests the login
-                offer = load_state().get("offer", {})
+                offer = record(credentials(auth)[0], reader).get("offer", {})
                 if offer.get("id") != event_id:
                     return self.reply(404, b"No paper on offer\n")
                 return self.reply(200, json.dumps({"name": offer["name"]}).encode(), "application/json")
             has_name = self.headers.get("X-Paper-Name")
-            epub = next_paper(auth, event_id, has_name and has_name.removeprefix("name="))
+            epub = next_paper(auth, reader, event_id, has_name and has_name.removeprefix("name="))
             if epub is None:
                 return self.reply(404, b"Nothing new\n")
             return self.reply(200, epub, "application/epub+zip")

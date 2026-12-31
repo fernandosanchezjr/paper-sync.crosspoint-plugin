@@ -42,15 +42,19 @@ CrossPoint.registerPlugin(async (container, api) => {
     return sum.map((v) => [0, 8, 16, 24].map((s) => ((v >>> s) & 255).toString(16).padStart(2, '0')).join('')).join('');
   }
 
+  // Tells this reader apart from others on the same account. Kept when the settings are saved again.
+  const newReader = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (v) => v.toString(16).padStart(2, '0')).join('');
+  let saved = null;
+
   // The paper-sync service can sit under the OPDS address or at any level above it, depending on how the
   // server is set up. Try each, on that host only, and keep the one that answers.
-  async function findService(opds, auth) {
+  async function findService(opds, auth, reader) {
     const [, origin, path] = opds.match(/^(https?:\/\/[^/?#]+)([^?#]*)/);
     const parts = path.split('/').filter(Boolean);
     let refused = false;
     for (let n = parts.length; n >= 0; n--) {
       const base = [origin, ...parts.slice(0, n)].join('/');
-      const r = await api.relay('GET', base + '/paper/check', { Authorization: 'Basic ' + auth }, '');
+      const r = await api.relay('GET', base + '/paper/check', { Authorization: 'Basic ' + auth, 'X-Paper-Reader': reader }, '');
       if (r.status === 401) refused = true;
       if (r.status !== 200) continue;
       let answer = null;
@@ -69,13 +73,16 @@ CrossPoint.registerPlugin(async (container, api) => {
       return;
     }
     const auth = b64(user + ':' + md5(pass));
+    const reader = (saved && saved.reader) || newReader();
     el('save').disabled = true;
     status('Checking the login…');
     try {
-      const { base, answer } = await findService(opds, auth);
+      const { base, answer } = await findService(opds, auth, reader);
       // Writing a file creates its folder; the firmware's own download at sleep doesn't.
       await api.writeFile('/CrossPaper/.paper-sync', b64('Paper Sync saves papers here.\n'));
-      await api.writeFile(CONFIG, b64(JSON.stringify({ opds, base, user, auth })));
+      const config = { opds, base, user, auth, reader };
+      await api.writeFile(CONFIG, b64(JSON.stringify(config)));
+      saved = config;
       el('pass').value = '';
       status('Saved. ' + (answer.waiting
         ? 'A new paper is waiting: it comes the next time the reader sleeps.'
@@ -101,7 +108,6 @@ CrossPoint.registerPlugin(async (container, api) => {
     }
   }
 
-  let saved = null;
   try {
     const r = await fetch('/download?path=' + encodeURIComponent(CONFIG));
     if (r.ok) saved = await r.json();

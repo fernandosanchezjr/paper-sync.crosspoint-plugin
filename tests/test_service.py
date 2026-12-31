@@ -40,14 +40,14 @@ def ok(n,c,x=""):
     global bad;bad|=not c;print("PASS" if c else "FAIL",n,x)
 papers=lambda:[k for k in card if k.startswith("/")]
 new=json.load(open(root+"/paper-sync.crosspoint-plugin/device.json"))
-old=copy.deepcopy(new);del old["auth"];dl=old["events"]["sleep.enter"]["download"];del dl["headers"]["X-Paper-Name"];dl["dest"]="/CrossPaper/paper-{event.ts}-{event.id}.epub"
+old=copy.deepcopy(new);del old["auth"];dl=old["events"]["sleep.enter"]["download"];del dl["headers"]["X-Paper-Name"],dl["headers"]["X-Paper-Reader"];dl["dest"]="/CrossPaper/paper-{event.ts}-{event.id}.epub"
 at=[time.mktime((2026,12,30,10,2,0,0,0,-1))];real=time.localtime;app.time=type("t",(),dict(vars(time),localtime=staticmethod(lambda *a:real(at[0])),strftime=staticmethod(lambda f,*a:time.strftime(f,*(a or (real(at[0]),)))),time=staticmethod(lambda:at[0])))
 ok("wrong login saves nothing",sleep(new,"a-0","no")==401 and not card)
 ok("first paper",sleep(new,"a-1")==200 and papers()==["/CrossPaper/CrossPaper Dec 30 2026 1002.epub"],papers())
 def titled(x):return re.search(r"<dc:title>(.*?)</dc:title>",zipfile.ZipFile(io.BytesIO(x)).read("OEBPS/content.opf").decode())[1]
 def rest(x):
     z=zipfile.ZipFile(io.BytesIO(x));return [(n,n.endswith(".opf") or z.read(n)) for n in z.namelist()]
-ok("title has the time",titled(card[papers()[0]])=="CrossPaper Dec 30 2026 1002")
+ok("title has the time",titled(card[papers()[0]])=="CrossPaper Dec 30 2026 10:02",titled(card[papers()[0]]))
 ok("everything else unchanged",rest(card[papers()[0]])==rest(EPUB))
 ok("title is escaped",titled(app.retitle(EPUB,"A & <b>"))=="A &amp; &lt;b&gt;")
 ok("not an EPUB: untouched",app.retitle(b"junk","x")==b"junk")
@@ -55,7 +55,7 @@ ok("nothing new: 404, no file",sleep(new,"b-1")==404 and len(papers())==1)
 top[0]=6;at[0]+=60*60*10+33*60
 ok("evening paper, new name",sleep(new,"c-1",lose=True)==200 and len(papers())==1)
 at[0]+=3600;ok("failed download comes again, same name",sleep(new,"c-1")==200 and papers()[-1].endswith("Dec 30 2026 2035.epub"),papers()[-1])
-top[0]=7;sleep(new,"d-1");top[0]=8;ok("two in one minute never share a name",sleep(new,"e-1")==200 and len(set(papers()))==4,papers()[-1])
+top[0]=7;sleep(new,"d-1");top[0]=8;ok("two in one minute never share a name",sleep(new,"e-1")==200 and len(set(papers()))==4 and titled(card[papers()[-1]]).endswith("21:35 (2)"),titled(card[papers()[-1]]))
 top[0]=9;at[0]=time.mktime((2026,12,31,0,5,0,0,0,-1));sleep(new,"f-1");ok("just after midnight",papers()[-1].endswith("Dec 31 2026 0005.epub"),papers()[-1])
 top[0]=10;ok("plugin 1.1.1 still works",sleep(old,"g-1")==200 and papers()[-1]=="/CrossPaper/paper-1798653720-g-1.epub" and card[papers()[-1]]==EPUB)
 ok("name for an unknown event is 404",http(f"http://127.0.0.1:{sv.server_port}/paper/name?id=zz",{"Authorization":"Basic "+base64.b64encode(b"u:pw").decode()})[0]==404)

@@ -7,7 +7,7 @@ CrossPaper Dec 30 2026 1002.epub
 CrossPaper Dec 30 2026 2035.epub
 ```
 
-If there is nothing new, the reader just goes to sleep.
+The Library shows them as "CrossPaper Dec 30 2026 10:02". If there is nothing new, the reader just goes to sleep.
 
 **You need your own CrossPoint Sync server** and the small service in [`service/`](service) running next to it. Plugins can't read a feed or compare dates, so the service decides whether there is something new.
 
@@ -64,27 +64,68 @@ handle /paper/* {
 
 Then enter your full OPDS address (for example `https://your-server/opds`) and sync login on the plugin's card, and press Save. If the reader already has that server under OPDS, the card fills in the address and username. The card looks for the service under that address and at each level above it on the same host.
 
+**Several people and readers can share one service.** Everyone on the same CrossPoint Sync server uses their own sync login, gets their own papers, and never sees anyone else's. Two readers on one account each get every paper (this needs plugin 1.3.0 or later: press Save once on each reader's card). There is one time zone for everybody, and one CrossPoint Sync server per service.
+
 There is one new paper per day. If a feed's address contains `latest=1`, each new article in that feed also makes a new paper.
 
 ## Good to know
 
 - Tested on a Seeed reTerminal Sticky with CrossPlay. Plain CrossPoint has the same plugin events, but this hasn't been tested there.
 - The reader joins the last Wi-Fi network it used, and needs at least 20% battery.
-- One server state means one reader: with two, each paper goes to whichever asks first.
+- Older plugins don't tell readers apart: with two on one account, each paper goes to whichever asks first.
+- After updating to 1.3.0 and pressing Save, the reader may get the current paper a second time.
+- The service keeps sync logins in memory while it runs, to refresh feeds in the background. It never writes them to disk or to its log. The log does show usernames and headlines.
 - Plugins can download at most 1 MB at sleep. The service compresses papers that are over it.
-- The service also sets the title inside the paper to that name, because the reader's Library lists titles and every paper of a day would look the same. CrossPoint Sync recognises its papers by exact title and contents, so these papers don't get their CrossPaper cover or highlight sources there, and finished ones may count as books.
+- The service also sets the title inside the paper to that name, with the time as 10:02 (SD cards don't allow a colon in file names), because the reader's Library lists titles and every paper of a day would look the same. CrossPoint Sync recognises its papers by exact title and contents, so these papers don't get their CrossPaper cover or highlight sources there, and finished ones may count as books.
 - Use a sync password you don't use anywhere else. An MD5 hash of it is stored on the SD card, and that hash can open your sync account. Anyone with the card can read it, and so can anyone on the same Wi-Fi while File Transfer is open. Versions before 1.2.1 stored the password itself: after updating, enter it again and press Save.
 - Use HTTPS outside your home network.
 
+## How it works
+
+For anyone changing the code, people and agents alike. `service/app.py` starts with the reasons behind the design.
+
+| Path | What it is |
+| --- | --- |
+| `paper-sync.crosspoint-plugin/` | The plugin, exactly as it goes on the SD card. `device.json` is what the firmware runs at sleep; `plugin.js` is only the settings card in the browser. |
+| `service/app.py` | The service. Python standard library only. |
+| `service/Dockerfile`, `.github/workflows/service-image.yml` | The Docker image: tested, then published from `main`. |
+| `catalog.json` | Lets Plugin Hub install from this repository. |
+| `tests/` | Both run the real service against a made-up sync server. |
+
+At sleep, the firmware makes these requests, with the sync login as HTTP Basic:
+
+1. `GET /paper/next.epub?id=<event id>` with `X-Paper-Name` and `X-Paper-Reader`. The answer is 404 when there is nothing new.
+2. When there is a new paper, that name is out of date, so the answer is 401. The firmware takes that as "log in again" and calls `GET /paper/name?id=<event id>`, which returns `{"name": "CrossPaper Dec 30 2026 1002"}`.
+3. It repeats the first request with the new name, gets 200 and the EPUB, and saves it as `/CrossPaper/<name>.epub`.
+
+`GET /paper/check` tests a login and changes nothing. The settings card uses it to find the service.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `SYNC_URL` | `http://crosspoint-sync:8080` | CrossPoint Sync, including its `BASE_PATH` |
+| `STATE_FILE` | `/state/state.json` | What each reader was last sent: `{"accounts": {account: {reader id: record}}}` |
+| `TZ` | UTC | Used in the paper names |
+
+Keep these true:
+
+- **CrossPoint Sync checks the login before the service reads or stores anything for that account.**
+- **The same event id again means the download failed**, so the same paper is sent again under the same name. A new id means the last one arrived.
+- **A file name is never reused.** The reader keeps a book's cached pages when a plugin replaces the file, so it would show the old paper.
+- **Names must be valid on an SD card** (no `: ? * " < > | / \`), and papers must be 1 MB or less.
+- **Older plugins must keep working.** Without `X-Paper-Name` the paper is sent straight away. Without a valid `X-Paper-Reader`, all readers on an account count as one.
+
 ## Test
+
+No dependencies, a few seconds each:
 
 ```
 python3 -I tests/test_service.py
+python3 -I tests/test_accounts.py
 ```
 
 ## Releasing a new version
 
-Change the version in `manifest.json`, `device.json` and `catalog.json` (also in its `base` address), commit, and push a matching tag such as `v1.2.3`. The catalog installs from the tag, so it must exist.
+Change the version in `manifest.json`, `device.json` and `catalog.json` (also in its `base` address), commit, push a matching tag such as `v1.2.3`, then push `main`. The catalog installs from the tag, so the tag must exist first. Then make a GitHub Release from the tag: Plugin Hub's Community Plugins list only picks up Releases.
 
 The service image is separate: every change to `service/` on `main` is tested and published as `latest`.
 
