@@ -39,18 +39,18 @@ jobs:
 
       - name: Test the image
         run: |
-          docker run -d --name t --read-only -v state:/state -e TZ=America/New_York -p 8000:8000 paper-sync:test
+          docker run -d --name paper-sync-test --read-only -v state:/state -e TZ=America/New_York -p 8000:8000 paper-sync:test
           for i in $(seq 20); do
             code=$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/paper/check || true)
             [ "$code" = 401 ] && break
             sleep 0.5
           done
-          docker logs t
+          docker logs paper-sync-test
           test "$code" = 401
-          docker exec t sh -c 'touch /state/x && rm /state/x'
-          docker exec t date +%Z | grep -E '^E[SD]T$'
-          docker stop -t 5 t
-          test "$(docker inspect -f '{{.State.ExitCode}}' t)" != 137
+          docker exec paper-sync-test sh -c 'touch /state/x && rm /state/x'
+          docker exec paper-sync-test date +%Z | grep -E '^E[SD]T$'
+          docker stop -t 5 paper-sync-test
+          test "$(docker inspect -f '{{.State.ExitCode}}' paper-sync-test)" != 137
 
       - name: Log in to the registry
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
